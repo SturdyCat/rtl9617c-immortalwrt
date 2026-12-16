@@ -1,0 +1,403 @@
+name: 构建 PT1500-H10 专属固件
+
+# 只做手动触发：每次仅构建 rtl9617c/generic 的 youhua_pt1500_h10_2p5g 一个机型。
+# 内置受控版本：luci-app-rtp2httpd / luci-app-ddns / honk + luci-app-honk /
+# luci-app-rtl9617c-qos-v2（含 kmod-rtl9617c-dpi 首包 DPI）。
+on:
+  workflow_dispatch:
+    inputs:
+      use_cache:
+        description: '复用 dl 下载缓存 + ccache 编译缓存（失败重跑几乎不用重编）'
+        type: boolean
+        default: true
+      release_tag:
+        description: '填写版本号则同时发布 GitHub Release（如 pt1500h10-r1）；留空仅上传 Artifact'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-pt1500h10
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  SRC_DIR: bin/targets/rtl9617c/generic
+  SEED_CONFIG: youhua_pt1500_h10_2p5g.config
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放 runner 磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost /usr/share/swift "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get clean
+          sudo rm -f /var/lib/apt/lists/lock \
+                     /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend \
+                     /var/cache/apt/archives/lock
+          sudo dpkg --configure -a || true
+          ok=0
+          for i in 1 2 3; do
+            if sudo apt-get update -o Acquire::Retries=3; then
+              ok=1
+              break
+            fi
+            echo "apt-get update 第 $i 次失败，重试..."
+          done
+          [ "$ok" -eq 1 ] || {
+            echo '错误：apt-get update 连续 3 次失败' >&2
+            exit 1
+          }
+
+          # 标准 OpenWrt 依赖 + 本 target 额外依赖：
+          #   clang / lld / llvm：构建 Taroko MIPS PE / WFO 裸机固件
+          #   libelf-dev / dwarves 相关：honk 所需的 CONFIG_DEBUG_INFO_BTF
+          DEPS="ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+                build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+                ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gperf \
+                haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev \
+                libgmp-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+                libreadline-dev libssl-dev libtool lld llvm lzip lzma ninja-build \
+                7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
+                qemu-utils rsync scons squashfs-tools subversion swig texinfo unzip vim \
+                wget xmlto xxd zlib1g-dev zstd file"
+          LIST=""
+          for p in $DEPS; do
+            if apt-cache show "$p" 2>/dev/null | grep -q '^Package:'; then
+              LIST="$LIST $p"
+            else
+              echo "跳过本系统不可用的依赖：$p"
+            fi
+          done
+          [ -n "$LIST" ] || {
+            echo '错误：没有可安装的依赖，apt 索引可能为空' >&2
+            exit 1
+          }
+          ok=0
+          for i in 1 2 3; do
+            if sudo apt-get install -y --no-install-recommends $LIST; then
+              ok=1
+              break
+            fi
+            echo "apt-get install 第 $i 次失败，重试..."
+          done
+          [ "$ok" -eq 1 ] || {
+            echo '错误：apt-get install 连续 3 次失败' >&2
+            exit 1
+          }
+          clang --version | head -1
+          ccache --version | head -1
+
+      # rtl9617c-pon-control / openwrt-fttr 的 Rust 组件在构建时直接调用
+      # $HOME/.cargo/bin/cargo，并要求 aarch64-unknown-linux-musl 目标。
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: 准备缓存目录
+        run: mkdir -p dl .ccache
+
+      - name: 恢复下载缓存（dl）
+        if: ${{ inputs.use_cache }}
+        uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          restore-keys: |
+            pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-
+            pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
+            pt1500h10-dl-
+
+      - name: 恢复 ccache 编译缓存
+        if: ${{ inputs.use_cache }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          restore-keys: |
+            pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-
+            pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
+            pt1500h10-ccache-
+
+      # feeds update 会执行 git submodule update --init --recursive，
+      # rtl9617c / rtl9617c_toys 两个自定义 feed 的内容都在子模块里。
+      - name: 更新 feeds（含自定义 feed 子模块）
+        run: ./scripts/feeds update -a
+
+      - name: 安装 feeds
+        run: ./scripts/feeds install -a
+
+      - name: 校验自定义 feed 子模块
+        run: |
+          set -e
+          # 子模块内部布局各不相同（例如 rtl9617c-fxs 下还有一层包目录），
+          # 只要求目录存在且能扫到 Makefile。
+          for d in \
+            rtl9617c-pon-control \
+            rtl9617c-pe-offload \
+            rtl9617c-fxs \
+            luci-app-rtl9617c-pon; do
+            [ -d "feeds/rtl9617c/$d" ] || {
+              echo "错误：自定义 feed 子模块缺失：feeds/rtl9617c/$d" >&2
+              exit 1
+            }
+            find "feeds/rtl9617c/$d" -name Makefile -print -quit | grep -q . || {
+              echo "错误：自定义 feed 子模块为空：feeds/rtl9617c/$d" >&2
+              exit 1
+            }
+          done
+
+      - name: 载入 PT1500-H10 专属配置
+        run: |
+          cp "$SEED_CONFIG" .config
+          make defconfig
+          # CCACHE 的 prompt 受 CONFIG_DEVEL 控制，本构建关闭了 DEVEL，
+          # 某些版本 make defconfig 会丢掉 seed 里的 CONFIG_CCACHE=y。
+          if ! grep -q '^CONFIG_CCACHE=y' .config; then
+            sed -i -e '/^# CONFIG_CCACHE is not set$/d' -e '/^CONFIG_CCACHE=/d' .config
+            echo 'CONFIG_CCACHE=y' >> .config
+            echo "已兜底写回 CONFIG_CCACHE=y"
+          else
+            echo "CONFIG_CCACHE=y 由 make defconfig 保留"
+          fi
+          # honk 是 eBPF CO-RE 程序，运行必须读到 /sys/kernel/btf/vmlinux。
+          # BTF 依赖 DEBUG_INFO=y 且 !DEBUG_INFO_REDUCED；BUILDBOT=n 时 REDUCED
+          # 默认为 y，defconfig 会连带把 seed 里的 BTF 静默丢弃。这里整条依赖链
+          # 一起兜底写回，只写 BTF 而留着 REDUCED=y 仍然不会生效。
+          if ! grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config; then
+            sed -i -e '/^# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set$/d' -e '/^CONFIG_KERNEL_DEBUG_INFO_REDUCED=/d' .config
+            sed -i -e '/^# CONFIG_KERNEL_DEBUG_INFO_BTF is not set$/d' -e '/^CONFIG_KERNEL_DEBUG_INFO_BTF=/d' .config
+            sed -i -e '/^# CONFIG_KERNEL_DEBUG_INFO is not set$/d' -e '/^CONFIG_KERNEL_DEBUG_INFO=/d' .config
+            cat >> .config <<'EOF'
+          CONFIG_KERNEL_DEBUG_INFO=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          EOF
+            echo "已兜底写回 BTF 依赖链（DEBUG_INFO=y / REDUCED=n / BTF=y）"
+          else
+            echo "CONFIG_KERNEL_DEBUG_INFO_BTF=y 由 make defconfig 保留"
+          fi
+          echo "=== BTF 依赖链 ==="
+          grep -E '^CONFIG_KERNEL_DEBUG_INFO(_BTF|_REDUCED)?' .config || true
+          echo "=== 已启用的设备 ==="
+          grep '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_.*=y' .config || true
+
+      - name: 校验构建配置
+        run: |
+          set -e
+          grep -q '^CONFIG_CCACHE=y' .config || {
+            echo "错误：ccache 未启用，二次构建会全量重编" >&2
+            exit 1
+          }
+
+          count=$(grep -c '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_.*=y' .config || true)
+          echo "启用设备数：$count"
+          if [ "$count" -ne 1 ]; then
+            echo "错误：应且仅应启用 youhua_pt1500_h10_2p5g 一个设备" >&2
+            exit 1
+          fi
+          grep -q '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h10_2p5g=y' .config || {
+            echo "错误：未选中 youhua_pt1500_h10_2p5g" >&2
+            exit 1
+          }
+
+          echo "=== 内置插件校验 ==="
+          # 逐个校验，防止 defconfig 因包名写错而静默丢弃条目。
+          for p in luci-app-rtp2httpd rtp2httpd luci-i18n-rtp2httpd-zh-cn \
+                   luci-app-ddns ddns-scripts luci-i18n-ddns-zh-cn \
+                   ddns-scripts-cloudflare ddns-scripts-aliyun ddns-scripts-dnspod-v3 \
+                   luci-app-rtl9617c-qos-v2 luci-i18n-rtl9617c-qos-v2-zh-cn \
+                   honk luci-app-honk luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn \
+                   v2ray-geoip v2ray-geosite jsonfilter; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || {
+              echo "错误：插件未被编入固件：${p}" >&2
+              exit 1
+            }
+          done
+
+          echo "=== honk 内核依赖校验 ==="
+          for p in kmod-veth kmod-sched-core kmod-sched-bpf \
+                   kmod-nft-core kmod-nft-queue kmod-nfnetlink-queue kmod-nf-conntrack; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || {
+              echo "错误：honk 必需内核模块未被编入固件：${p}" >&2
+              exit 1
+            }
+          done
+          echo "=== RTL9617C QoS 内核依赖校验 ==="
+          # tc-tiny 是 +tc 的默认变体；flower/police 由 v2 的 DEPENDS 带入，
+          # nf-flow 供首包 DPI 与 fw4 的 flowtable offload 使用。
+          grep -qE '^CONFIG_PACKAGE_tc-(tiny|full|bpf)=y' .config || {
+            echo "错误：未选中任何 tc 变体，QoS 应用无法配置 qdisc" >&2
+            exit 1
+          }
+          grep -q '^CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2_WITH_DPI=y' .config || {
+            echo "错误：QoS v2 的 WITH_DPI 未启用，kmod-rtl9617c-dpi 不会被编译" >&2
+            exit 1
+          }
+          for p in kmod-sched-flower kmod-sched-act-police kmod-nf-flow \
+                   kmod-nft-offload kmod-rtl9617c-dpi; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || {
+              echo "错误：QoS 必需内核模块未被编入固件：${p}" >&2
+              exit 1
+            }
+          done
+
+          grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || {
+            echo "错误：内核未开启 DEBUG_INFO_BTF，honk 的 eBPF 无法运行" >&2
+            exit 1
+          }
+          ! grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y' .config || {
+            echo "错误：DEBUG_INFO_REDUCED 仍开启，BTF 会被丢弃" >&2
+            exit 1
+          }
+          echo "全部校验通过"
+
+      - name: 预下载源码包
+        run: make download -j$(nproc) || make download -j1 V=s
+
+      - name: 编译（单设备）
+        run: |
+          set -e
+          ccache -z >/dev/null 2>&1 || true
+          make -j$(nproc) || make -j1 V=s
+
+      - name: ccache 命中统计
+        if: ${{ always() && inputs.use_cache }}
+        run: |
+          echo "=== 本轮 ccache 统计 ==="
+          ccache -s 2>/dev/null | head -30 || true
+          echo "=== 缓存目录体积 ==="
+          du -sh .ccache dl 2>/dev/null || true
+
+      - name: 收集产物并打包为 7z
+        id: collect
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          RUN_NO: ${{ github.run_number }}
+        run: |
+          set -e
+          if [ ! -d "$SRC_DIR" ]; then
+            echo "错误：未找到 $SRC_DIR" >&2
+            exit 1
+          fi
+          mkdir -p artifacts release
+          find "$SRC_DIR" -maxdepth 1 -type f \
+               -name '*pt1500_h10_2p5g*' \
+               -exec cp {} artifacts/ \;
+          for f in config.buildinfo feeds.buildinfo version.buildinfo profiles.json; do
+            cp "$SRC_DIR/$f" "artifacts/$f" 2>/dev/null || true
+          done
+          cp .config artifacts/youhua_pt1500_h10_2p5g.config.expanded
+          ./scripts/diffconfig.sh > artifacts/youhua_pt1500_h10_2p5g.diffconfig 2>/dev/null || true
+          (cd artifacts && find . -maxdepth 1 -type f ! -name sha256sums.txt \
+                -printf '%f\n' | sort | xargs sha256sum > sha256sums.txt)
+          echo "=== 产物清单 ==="
+          ls -lh artifacts/
+
+          TAG="$INPUT_TAG"
+          [ -n "$TAG" ] || TAG="snapshot-r${RUN_NO}"
+
+          VER=$(grep -m1 '^VERSION_NUMBER=' "$SRC_DIR/version.buildinfo" 2>/dev/null \
+                | sed -e "s/^VERSION_NUMBER=//" -e "s/^'//" -e "s/'$//" \
+                      -e 's/^"//' -e 's/"$//')
+          [ -n "$VER" ] || VER="SNAPSHOT"
+          BUILD_DATE=$(date +%Y%m%d)
+          SAFE_VER=$(printf '%s' "$VER" | tr -c 'A-Za-z0-9._-' '_')
+          PKG="immortalwrt-pt1500h10-${SAFE_VER}-${BUILD_DATE}.7z"
+          echo "构建包名：$PKG（固件版本 $VER / 构建日期 $BUILD_DATE）"
+
+          SZ=""
+          for c in 7z 7zz; do
+            if command -v "$c" >/dev/null 2>&1; then SZ="$c"; break; fi
+          done
+          if [ -z "$SZ" ]; then
+            sudo apt-get install -y --no-install-recommends 7zip \
+              || sudo apt-get install -y --no-install-recommends p7zip-full
+            SZ=$(command -v 7z || command -v 7zz)
+          fi
+          (cd artifacts && "$SZ" a -t7z -mx=5 -mmt=on -bso0 -bsp0 "../release/$PKG" ./*)
+          (cd release && sha256sum "$PKG" > "${PKG}.sha256")
+          echo "=== 7z 发布包 ==="
+          ls -lh release/
+
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_title=${VER}-${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### PT1500-H10 专属固件"
+            echo ""
+            echo "源码：\`${{ github.sha }}\` / 仅 rtl9617c-generic / 仅 youhua_pt1500_h10_2p5g"
+            echo ""
+            echo '```'
+            ls -lh artifacts/
+            echo '```'
+            echo ""
+            echo "发布包：\`$PKG\`"
+            echo '```'
+            cat "release/${PKG}.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传固件
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-pt1500h10-${{ github.run_number }}
+          path: |
+            artifacts/
+            release/
+          retention-days: 30
+          compression-level: 0
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.collect.outputs.release_tag }}
+          name: PT1500-H10 ${{ steps.collect.outputs.release_title }}
+          body: |
+            ImmortalWrt PT1500-H10 单设备构建（rtl9617c/generic）。
+            内置 rtp2httpd（IPTV 组播转 HTTP）、动态 DNS（ddns-scripts + LuCI）
+            以及 honk（eBPF 透明代理，含 LuCI 面板与内嵌 doona 面板）。
+
+            honk 需要内核 BTF；本固件已开启 CONFIG_KERNEL_DEBUG_INFO_BTF，
+            并随内核编译了 veth / TC-BPF / NFT-QUEUE / NFNETLINK-QUEUE 模块。
+            刷机后到 LuCI -> 服务 -> honk 配置节点与分流规则，再打开“开机启动”。
+
+            下载 `immortalwrt-pt1500h10-*.7z` 后用 7-Zip 解压，内含固件、
+            buildinfo、展开配置与 sha256sums.txt；`*.7z.sha256` 用于校验压缩包。
+          files: |
+            release/*.7z
+            release/*.7z.sha256
+          fail_on_unmatched_files: true
+
+      - name: 保存下载缓存（dl）
+        if: ${{ always() && inputs.use_cache }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: dl
+          key: pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+
+      - name: 保存 ccache 编译缓存
+        if: ${{ always() && inputs.use_cache }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
