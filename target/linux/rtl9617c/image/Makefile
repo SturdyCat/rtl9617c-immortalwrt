@@ -40,7 +40,9 @@ define Device/youhua_pt1500_h10_2p5g
   DEVICE_VARIANT := 2.5G
   SUPPORTED_DEVICES := youhua,pt1500-h10-2p5g
   DEVICE_DTS := rtl9617c-pt1500-h10-2p5g
-  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES) $(RTL9617C_FXS_PACKAGES)
+  # FXS（电话口）不启用：不需要电话功能，同时避开
+  # kmod-sound-core → kmod-input-core 的依赖链。
+  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES)
 endef
 TARGET_DEVICES += youhua_pt1500_h10_2p5g
 

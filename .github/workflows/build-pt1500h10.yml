@@ -148,12 +148,10 @@ jobs:
       - name: 校验自定义 feed 子模块
         run: |
           set -e
-          # 子模块内部布局各不相同（例如 rtl9617c-fxs 下还有一层包目录），
-          # 只要求目录存在且能扫到 Makefile。
+          # 子模块内部布局各不相同，只要求目录存在且能扫到 Makefile。
           for d in \
             rtl9617c-pon-control \
             rtl9617c-pe-offload \
-            rtl9617c-fxs \
             luci-app-rtl9617c-pon; do
             [ -d "feeds/rtl9617c/$d" ] || {
               echo "错误：自定义 feed 子模块缺失：feeds/rtl9617c/$d" >&2
@@ -229,7 +227,6 @@ jobs:
                    luci-theme-argon luci-i18n-argon-config-zh-cn \
                    luci-app-rtl9617c-pon luci-i18n-rtl9617c-pon-zh-cn \
                    luci-app-rtl9617c-pe luci-i18n-rtl9617c-pe-zh-cn \
-                   luci-app-rtl9617c-fxs luci-i18n-rtl9617c-fxs-zh-cn \
                    luci-app-rtl9617c-qos-v2 luci-i18n-rtl9617c-qos-v2-zh-cn \
                    honk luci-app-honk luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn \
                    v2ray-geoip v2ray-geosite jsonfilter; do
