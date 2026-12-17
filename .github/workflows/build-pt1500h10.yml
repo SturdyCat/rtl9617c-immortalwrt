@@ -223,7 +223,8 @@ jobs:
                    rtp2httpd msd_lite udpxy \
                    rtl9617c-iptv-msd rtl9617c-iptv-m2u-joiner \
                    luci-app-ddns ddns-scripts luci-i18n-ddns-zh-cn \
-                   ddns-scripts-cloudflare ddns-scripts-aliyun ddns-scripts-dnspod-v3 \
+                   ddns-scripts-cloudflare ddns-scripts-aliyun \
+                   ddns-scripts-dnspod ddns-scripts-dnspod-v3 \
                    luci-theme-argon luci-i18n-argon-config-zh-cn \
                    luci-app-rtl9617c-pon luci-i18n-rtl9617c-pon-zh-cn \
                    luci-app-rtl9617c-pe luci-i18n-rtl9617c-pe-zh-cn \
