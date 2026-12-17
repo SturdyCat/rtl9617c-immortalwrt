@@ -10,6 +10,10 @@ on:
         description: '复用 dl 下载缓存 + ccache 编译缓存（失败重跑几乎不用重编）'
         type: boolean
         default: true
+      latest_packages:
+        description: '构建时自动合并上游最新源码并跟踪最新 feeds（关闭则使用仓库固定版本）'
+        type: boolean
+        default: true
       release_tag:
         description: '填写版本号则同时发布 GitHub Release（如 pt1500h10-r1）；留空仅上传 Artifact'
         required: false
@@ -37,7 +41,24 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+
+      # 构建时把上游 rtl9617c-immortalwrt 的最新提交合并进来，确保基础系统
+      # 与内核包（busybox、procd、netifd、openssl 等）都是构建当时的最新版。
+      - name: 合并上游最新源码
+        if: ${{ inputs.latest_packages }}
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/crysister/rtl9617c-immortalwrt.git 2>/dev/null || true
+          git fetch --no-tags upstream master
+          git merge --no-edit upstream/master
+          echo "当前构建源码：$(git rev-parse --short HEAD)"
+
+      - name: 记录构建源码版本
+        id: srcver
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: 释放 runner 磁盘空间
         run: |
@@ -137,6 +158,20 @@ jobs:
             pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
             pt1500h10-ccache-
 
+      # feeds.conf.default 里的标准 feed 默认锁定具体 SHA；开启自动最新时
+      # 改写为跟踪 master，构建时拉取当时最新的 packages/luci 等软件包。
+      - name: 将标准 feeds 切换到最新分支
+        if: ${{ inputs.latest_packages }}
+        run: |
+          set -e
+          for feed in packages luci routing telephony video; do
+            sed -E "s|^(src-git ${feed} https?://[^;^[:space:]]+).*$|\1;master|" \
+              feeds.conf.default > /tmp/feeds.conf.default
+            mv /tmp/feeds.conf.default feeds.conf.default
+          done
+          echo "=== feeds.conf.default ==="
+          cat feeds.conf.default
+
       # feeds update 会执行 git submodule update --init --recursive，
       # rtl9617c / rtl9617c_toys 两个自定义 feed 的内容都在子模块里。
       - name: 更新 feeds（含自定义 feed 子模块）
@@ -224,7 +259,7 @@ jobs:
                    rtl9617c-iptv-msd rtl9617c-iptv-m2u-joiner \
                    luci-app-ddns ddns-scripts luci-i18n-ddns-zh-cn \
                    ddns-scripts-cloudflare ddns-scripts-aliyun \
-                   ddns-scripts-dnspod ddns-scripts-dnspod-v3 \
+                   ddns-scripts-dnspod ddns-scripts-dnspod-v3 ip-tiny \
                    luci-theme-argon luci-i18n-argon-config-zh-cn \
                    luci-app-rtl9617c-pon luci-i18n-rtl9617c-pon-zh-cn \
                    luci-app-rtl9617c-pe luci-i18n-rtl9617c-pe-zh-cn \
@@ -357,7 +392,7 @@ jobs:
           {
             echo "### PT1500-H10 专属固件"
             echo ""
-            echo "源码：\`${{ github.sha }}\` / 仅 rtl9617c-generic / 仅 youhua_pt1500_h10_2p5g"
+            echo "源码：\`${{ steps.srcver.outputs.sha }}\` / 仅 rtl9617c-generic / 仅 youhua_pt1500_h10_2p5g"
             echo ""
             echo '```'
             ls -lh artifacts/

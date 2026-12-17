@@ -26,8 +26,10 @@ if uci -q get system.@imm_init[0].opkg_mirror > "/dev/null"; then
 fi
 
 apk_mirror="$(uci -q get system.@imm_init[0].apk_mirror)"
-if [ -z "$apk_mirror" ]; then
-	apk_mirror="https://mirrors.vsean.net/openwrt"
+# mirrors.vsean.net 会 302 跳转到 mirrors.pku.edu.cn；apk-tools 3.0.5-r5 跟随
+# HTTPS 重定向时下载会报 I/O error，因此直接使用最终镜像地址。
+if [ -z "$apk_mirror" ] || [ "$apk_mirror" = "https://mirrors.vsean.net/openwrt" ]; then
+	apk_mirror="https://mirrors.pku.edu.cn/immortalwrt"
 	uci -q batch <<-EOF
 		set system.@imm_init[0].apk_mirror="$apk_mirror"
 		commit system
