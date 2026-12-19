@@ -1,6 +1,7 @@
-name: 构建 PT1500-H10 专属固件
+name: 构建 PT1500-H01 / H10 双设备固件
 
-# 只做手动触发：每次仅构建 rtl9617c/generic 的 youhua_pt1500_h10_2p5g 一个机型。
+# 只做手动触发：一次构建 rtl9617c/generic 的 youhua_pt1500_h01_2p5g + youhua_pt1500_h10_2p5g 两个机型。
+# 两机共用 toolchain / 内核 / 驱动 / 插件，仅 DTB 与型号标识不同，一次编译同时产出两份固件。
 # 内置受控版本：luci-app-rtp2httpd / luci-app-ddns / honk + luci-app-honk /
 # luci-app-rtl9617c-qos-v2（含 kmod-rtl9617c-dpi 首包 DPI）。
 on:
@@ -15,7 +16,7 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: '填写版本号则同时发布 GitHub Release（如 pt1500h10-r1）；留空仅上传 Artifact'
+        description: '填写版本号则同时发布 GitHub Release（如 pt1500h01h10-r1）；留空仅上传 Artifact'
         required: false
         default: ''
 
@@ -23,13 +24,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-pt1500h10
+  group: build-pt1500h01h10
   cancel-in-progress: false
 
 env:
   TZ: Asia/Shanghai
   SRC_DIR: bin/targets/rtl9617c/generic
-  SEED_CONFIG: youhua_pt1500_h10_2p5g.config
+  SEED_CONFIG: youhua_pt1500_h01_h10.config
   CCACHE_MAXSIZE: 2G
 
 jobs:
@@ -141,22 +142,22 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: dl
-          key: pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          key: pt1500h01h10-dl-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
           restore-keys: |
-            pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-
-            pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
-            pt1500h10-dl-
+            pt1500h01h10-dl-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-
+            pt1500h01h10-dl-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
+            pt1500h01h10-dl-
 
       - name: 恢复 ccache 编译缓存
         if: ${{ inputs.use_cache }}
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          key: pt1500h01h10-ccache-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
           restore-keys: |
-            pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-
-            pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
-            pt1500h10-ccache-
+            pt1500h01h10-ccache-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-
+            pt1500h01h10-ccache-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
+            pt1500h01h10-ccache-
 
       # feeds.conf.default 里的标准 feed 默认锁定具体 SHA；开启自动最新时
       # 改写为跟踪 master，构建时拉取当时最新的 packages/luci 等软件包。
@@ -198,7 +199,7 @@ jobs:
             }
           done
 
-      - name: 载入 PT1500-H10 专属配置
+      - name: 载入 PT1500-H01 / H10 双设备配置
         run: |
           cp "$SEED_CONFIG" .config
           make defconfig
@@ -243,14 +244,16 @@ jobs:
 
           count=$(grep -c '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_.*=y' .config || true)
           echo "启用设备数：$count"
-          if [ "$count" -ne 1 ]; then
-            echo "错误：应且仅应启用 youhua_pt1500_h10_2p5g 一个设备" >&2
+          if [ "$count" -ne 2 ]; then
+            echo "错误：应且仅应启用 youhua_pt1500_h01_2p5g 与 youhua_pt1500_h10_2p5g 两个设备" >&2
             exit 1
           fi
-          grep -q '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h10_2p5g=y' .config || {
-            echo "错误：未选中 youhua_pt1500_h10_2p5g" >&2
-            exit 1
-          }
+          for dev in youhua_pt1500_h01_2p5g youhua_pt1500_h10_2p5g; do
+            grep -q "^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_${dev}=y" .config || {
+              echo "错误：未选中 ${dev}" >&2
+              exit 1
+            }
+          done
 
           echo "=== 内置插件校验 ==="
           # 逐个校验，防止 defconfig 因包名写错而静默丢弃条目。
@@ -322,7 +325,7 @@ jobs:
       - name: 预下载源码包
         run: make download -j$(nproc) || make download -j1 V=s
 
-      - name: 编译（单设备）
+      - name: 编译（双设备共构）
         run: |
           set -e
           ccache -z >/dev/null 2>&1 || true
@@ -349,13 +352,13 @@ jobs:
           fi
           mkdir -p artifacts release
           find "$SRC_DIR" -maxdepth 1 -type f \
-               -name '*pt1500_h10_2p5g*' \
+               \( -name '*pt1500_h01_2p5g*' -o -name '*pt1500_h10_2p5g*' \) \
                -exec cp {} artifacts/ \;
           for f in config.buildinfo feeds.buildinfo version.buildinfo profiles.json; do
             cp "$SRC_DIR/$f" "artifacts/$f" 2>/dev/null || true
           done
-          cp .config artifacts/youhua_pt1500_h10_2p5g.config.expanded
-          ./scripts/diffconfig.sh > artifacts/youhua_pt1500_h10_2p5g.diffconfig 2>/dev/null || true
+          cp .config artifacts/youhua_pt1500_h01_h10.config.expanded
+          ./scripts/diffconfig.sh > artifacts/youhua_pt1500_h01_h10.diffconfig 2>/dev/null || true
           (cd artifacts && find . -maxdepth 1 -type f ! -name sha256sums.txt \
                 -printf '%f\n' | sort | xargs sha256sum > sha256sums.txt)
           echo "=== 产物清单 ==="
@@ -370,7 +373,7 @@ jobs:
           [ -n "$VER" ] || VER="SNAPSHOT"
           BUILD_DATE=$(date +%Y%m%d)
           SAFE_VER=$(printf '%s' "$VER" | tr -c 'A-Za-z0-9._-' '_')
-          PKG="immortalwrt-pt1500h10-${SAFE_VER}-${BUILD_DATE}.7z"
+          PKG="immortalwrt-pt1500h01h10-${SAFE_VER}-${BUILD_DATE}.7z"
           echo "构建包名：$PKG（固件版本 $VER / 构建日期 $BUILD_DATE）"
 
           SZ=""
@@ -390,9 +393,9 @@ jobs:
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_title=${VER}-${BUILD_DATE}" >> "$GITHUB_OUTPUT"
           {
-            echo "### PT1500-H10 专属固件"
+            echo "### PT1500-H01 / H10 双设备固件"
             echo ""
-            echo "源码：\`${{ steps.srcver.outputs.sha }}\` / 仅 rtl9617c-generic / 仅 youhua_pt1500_h10_2p5g"
+            echo "源码：\`${{ steps.srcver.outputs.sha }}\` / rtl9617c-generic / youhua_pt1500_h01_2p5g + youhua_pt1500_h10_2p5g"
             echo ""
             echo '```'
             ls -lh artifacts/
@@ -407,7 +410,7 @@ jobs:
       - name: 上传固件
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-pt1500h10-${{ github.run_number }}
+          name: immortalwrt-pt1500h01h10-${{ github.run_number }}
           path: |
             artifacts/
             release/
@@ -418,9 +421,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.collect.outputs.release_tag }}
-          name: PT1500-H10 ${{ steps.collect.outputs.release_title }}
+          name: PT1500-H01 / H10 ${{ steps.collect.outputs.release_title }}
           body: |
-            ImmortalWrt PT1500-H10 单设备构建（rtl9617c/generic）。
+            ImmortalWrt PT1500-H01 / H10 双设备构建（rtl9617c/generic）。
             内置 rtp2httpd（IPTV 组播转 HTTP）、动态 DNS（ddns-scripts + LuCI）
             以及 honk（eBPF 透明代理，含 LuCI 面板与内嵌 doona 面板）。
 
@@ -428,7 +431,7 @@ jobs:
             并随内核编译了 veth / TC-BPF / NFT-QUEUE / NFNETLINK-QUEUE 模块。
             刷机后到 LuCI -> 服务 -> honk 配置节点与分流规则，再打开“开机启动”。
 
-            下载 `immortalwrt-pt1500h10-*.7z` 后用 7-Zip 解压，内含固件、
+            下载 `immortalwrt-pt1500h01h10-*.7z` 后用 7-Zip 解压，内含固件、
             buildinfo、展开配置与 sha256sums.txt；`*.7z.sha256` 用于校验压缩包。
           files: |
             release/*.7z
@@ -441,7 +444,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: dl
-          key: pt1500h10-dl-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          key: pt1500h01h10-dl-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
 
       - name: 保存 ccache 编译缓存
         if: ${{ always() && inputs.use_cache }}
@@ -449,4 +452,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: pt1500h10-ccache-${{ hashFiles('youhua_pt1500_h10_2p5g.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          key: pt1500h01h10-ccache-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-${{ github.run_number }}-${{ github.run_attempt }}
