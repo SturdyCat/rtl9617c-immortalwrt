@@ -350,19 +350,7 @@ jobs:
             echo "错误：未找到 $SRC_DIR" >&2
             exit 1
           fi
-          mkdir -p artifacts release
-          find "$SRC_DIR" -maxdepth 1 -type f \
-               \( -name '*pt1500_h01_2p5g*' -o -name '*pt1500_h10_2p5g*' \) \
-               -exec cp {} artifacts/ \;
-          for f in config.buildinfo feeds.buildinfo version.buildinfo profiles.json; do
-            cp "$SRC_DIR/$f" "artifacts/$f" 2>/dev/null || true
-          done
-          cp .config artifacts/youhua_pt1500_h01_h10.config.expanded
-          ./scripts/diffconfig.sh > artifacts/youhua_pt1500_h01_h10.diffconfig 2>/dev/null || true
-          (cd artifacts && find . -maxdepth 1 -type f ! -name sha256sums.txt \
-                -printf '%f\n' | sort | xargs sha256sum > sha256sums.txt)
-          echo "=== 产物清单 ==="
-          ls -lh artifacts/
+          mkdir -p release
 
           TAG="$INPUT_TAG"
           [ -n "$TAG" ] || TAG="snapshot-r${RUN_NO}"
@@ -373,8 +361,6 @@ jobs:
           [ -n "$VER" ] || VER="SNAPSHOT"
           BUILD_DATE=$(date +%Y%m%d)
           SAFE_VER=$(printf '%s' "$VER" | tr -c 'A-Za-z0-9._-' '_')
-          PKG="immortalwrt-pt1500h01h10-${SAFE_VER}-${BUILD_DATE}.7z"
-          echo "构建包名：$PKG（固件版本 $VER / 构建日期 $BUILD_DATE）"
 
           SZ=""
           for c in 7z 7zz; do
@@ -385,35 +371,80 @@ jobs:
               || sudo apt-get install -y --no-install-recommends p7zip-full
             SZ=$(command -v 7z || command -v 7zz)
           fi
-          (cd artifacts && "$SZ" a -t7z -mx=5 -mmt=on -bso0 -bsp0 "../release/$PKG" ./*)
-          (cd release && sha256sum "$PKG" > "${PKG}.sha256")
-          echo "=== 7z 发布包 ==="
+
+          # 两个机型各自成包：固件、元信息与 7z 均按机型隔离，互不混入。
+          PKGS=""
+          for DEV in h01 h10; do
+            case "$DEV" in
+              h01) MODEL='PT1500-H01'; PATTERN='*pt1500_h01_2p5g*' ;;
+              h10) MODEL='PT1500-H10'; PATTERN='*pt1500_h10_2p5g*' ;;
+            esac
+            D="artifacts/$DEV"
+            mkdir -p "$D"
+            find "$SRC_DIR" -maxdepth 1 -type f -name "$PATTERN" -exec cp {} "$D/" \;
+            if ! find "$D" -maxdepth 1 -type f -name "$PATTERN" | grep -q .; then
+              echo "错误：未找到 $MODEL 的固件（$PATTERN）" >&2
+              exit 1
+            fi
+            for f in config.buildinfo feeds.buildinfo version.buildinfo profiles.json; do
+              cp "$SRC_DIR/$f" "$D/" 2>/dev/null || true
+            done
+            cp .config "$D/youhua_pt1500_${DEV}.config.expanded"
+            ./scripts/diffconfig.sh > "$D/youhua_pt1500_${DEV}.diffconfig" 2>/dev/null || true
+            (cd "$D" && find . -maxdepth 1 -type f ! -name sha256sums.txt \
+                  -printf '%f\n' | sort | xargs sha256sum > sha256sums.txt)
+            echo "=== $MODEL 产物清单 ==="
+            ls -lh "$D/"
+
+            PKG="immortalwrt-pt1500${DEV}-${SAFE_VER}-${BUILD_DATE}.7z"
+            (cd "$D" && "$SZ" a -t7z -mx=5 -mmt=on -bso0 -bsp0 "../../release/$PKG" ./*)
+            (cd release && sha256sum "$PKG" > "${PKG}.sha256")
+            echo "构建包名：$PKG（$MODEL / 固件版本 $VER / 构建日期 $BUILD_DATE）"
+
+            PKGS="$PKGS $PKG"
+            {
+              echo "### $MODEL 固件"
+              echo ""
+              echo "源码：\`${{ steps.srcver.outputs.sha }}\` / rtl9617c-generic / youhua_pt1500_${DEV}_2p5g"
+              echo ""
+              echo '```'
+              ls -lh "$D/"
+              echo '```'
+              echo ""
+              echo "发布包：\`$PKG\`"
+              echo '```'
+              cat "release/${PKG}.sha256"
+              echo '```'
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          echo "=== 7z 发布包（每机型一个）==="
           ls -lh release/
 
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_title=${VER}-${BUILD_DATE}" >> "$GITHUB_OUTPUT"
-          {
-            echo "### PT1500-H01 / H10 双设备固件"
-            echo ""
-            echo "源码：\`${{ steps.srcver.outputs.sha }}\` / rtl9617c-generic / youhua_pt1500_h01_2p5g + youhua_pt1500_h10_2p5g"
-            echo ""
-            echo '```'
-            ls -lh artifacts/
-            echo '```'
-            echo ""
-            echo "发布包：\`$PKG\`"
-            echo '```'
-            cat "release/${PKG}.sha256"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "pkgs=${PKGS# }" >> "$GITHUB_OUTPUT"
 
-      - name: 上传固件
+      - name: 上传固件 H01
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-pt1500h01h10-${{ github.run_number }}
+          name: immortalwrt-pt1500h01-${{ github.run_number }}
           path: |
-            artifacts/
-            release/
+            artifacts/h01/
+            release/immortalwrt-pt1500h01-*.7z
+            release/immortalwrt-pt1500h01-*.7z.sha256
+          retention-days: 30
+          compression-level: 0
+
+      - name: 上传固件 H10
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-pt1500h10-${{ github.run_number }}
+          path: |
+            artifacts/h10/
+            release/immortalwrt-pt1500h10-*.7z
+            release/immortalwrt-pt1500h10-*.7z.sha256
           retention-days: 30
           compression-level: 0
 
@@ -431,8 +462,11 @@ jobs:
             并随内核编译了 veth / TC-BPF / NFT-QUEUE / NFNETLINK-QUEUE 模块。
             刷机后到 LuCI -> 服务 -> honk 配置节点与分流规则，再打开“开机启动”。
 
-            下载 `immortalwrt-pt1500h01h10-*.7z` 后用 7-Zip 解压，内含固件、
-            buildinfo、展开配置与 sha256sums.txt；`*.7z.sha256` 用于校验压缩包。
+            发布包按机型分开，各含对应机型的固件、buildinfo、展开配置与
+            sha256sums.txt：
+            - `immortalwrt-pt1500h01-*.7z`：PT1500-H01 2.5G
+            - `immortalwrt-pt1500h10-*.7z`：PT1500-H10 2.5G
+            `*.7z.sha256` 用于校验对应压缩包。
           files: |
             release/*.7z
             release/*.7z.sha256
