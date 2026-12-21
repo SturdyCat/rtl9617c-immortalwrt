@@ -4,15 +4,14 @@ name: 构建 PT1500-H01 / H10 双设备固件
 # 两机共用 toolchain / 内核 / 驱动 / 插件，仅 DTB 与型号标识不同，一次编译同时产出两份固件。
 # 内置受控版本：luci-app-rtp2httpd / luci-app-ddns / honk + luci-app-honk /
 # luci-app-rtl9617c-qos-v2（含 kmod-rtl9617c-dpi 首包 DPI）。
+# 版本策略：每次构建强制拉取上游 master 源码并把标准 feeds 切到 master
+#（自定义 feed 本就跟踪分支尖端），honk 预编译包自动跟随上游最新 release，
+# 固件内置的包即构建当时最新版，刷机后无需再 opkg 升级。
 on:
   workflow_dispatch:
     inputs:
       use_cache:
         description: '复用 dl 下载缓存 + ccache 编译缓存（失败重跑几乎不用重编）'
-        type: boolean
-        default: true
-      latest_packages:
-        description: '构建时自动合并上游最新源码并跟踪最新 feeds（关闭则使用仓库固定版本）'
         type: boolean
         default: true
       release_tag:
@@ -46,8 +45,8 @@ jobs:
 
       # 构建时把上游 rtl9617c-immortalwrt 的最新提交合并进来，确保基础系统
       # 与内核包（busybox、procd、netifd、openssl 等）都是构建当时的最新版。
+      # 无条件执行：每次线上构建都使用上游最新源码。
       - name: 合并上游最新源码
-        if: ${{ inputs.latest_packages }}
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -60,6 +59,42 @@ jobs:
       - name: 记录构建源码版本
         id: srcver
         run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      # honk 是仓库内固定 tag 的预编译二进制包；构建时自动跟随上游最新 release
+      #（含 prerelease，daeniverse/honk 当前均为 beta 系列），改写 Makefile 的
+      # tag / PKG_VERSION / sha256。放在 dl 缓存恢复之前，确保缓存 key 反映新版本。
+      - name: honk 自动跟随最新 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          MF=package/daeuniverse/honk/Makefile
+          CUR_TAG=$(grep -m1 '^HONK_GIT_TAG:=' "$MF" | cut -d: -f2- | tr -d ' ')
+          TAG=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/daeuniverse/honk/releases?per_page=1" \
+                | jq -r '.[0].tag_name')
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "警告：无法获取 honk 最新 release，沿用 $CUR_TAG"
+            exit 0
+          fi
+          if [ "$TAG" = "$CUR_TAG" ]; then
+            echo "honk 已是最新：$TAG"
+            exit 0
+          fi
+          ASSET="honk-core-${TAG}-aarch64-unknown-linux-musl-full.tar.gz"
+          URL="https://github.com/daeuniverse/honk/releases/download/${TAG}/${ASSET}"
+          HASH=$(curl -sfL "$URL" | sha256sum | cut -d' ' -f1)
+          if [ -z "$HASH" ]; then
+            echo "警告：下载 ${ASSET} 失败，沿用 $CUR_TAG" >&2
+            exit 0
+          fi
+          VER=$(printf '%s' "$TAG" | sed -e 's/^v//' -e 's/-/_/g' -e 's/\(beta\|rc\|alpha\)\./\1/')
+          sed -i \
+            -e "s|^PKG_VERSION:=.*|PKG_VERSION:=${VER}|" \
+            -e "s|^HONK_GIT_TAG:=.*|HONK_GIT_TAG:=${TAG}|" \
+            -e "s|^PKG_HASH:=.*|PKG_HASH:=${HASH}|" "$MF"
+          echo "honk 已从 $CUR_TAG 升级到 $TAG（sha256=${HASH}）"
+          grep -E '^(PKG_VERSION|HONK_GIT_TAG|PKG_HASH):=' "$MF"
 
       - name: 释放 runner 磁盘空间
         run: |
@@ -159,10 +194,11 @@ jobs:
             pt1500h01h10-ccache-${{ hashFiles('youhua_pt1500_h01_h10.config', 'feeds.conf.default', 'package/daeuniverse/honk/Makefile') }}-
             pt1500h01h10-ccache-
 
-      # feeds.conf.default 里的标准 feed 默认锁定具体 SHA；开启自动最新时
-      # 改写为跟踪 master，构建时拉取当时最新的 packages/luci 等软件包。
+      # feeds.conf.default 里的标准 feed 默认锁定具体 SHA；每次构建都改写为
+      # 跟踪 master，构建时拉取当时最新的 packages/luci 等软件包。
+      # 自定义 feed（rtl9617c / rtl9617c_toys / rtl9617c_iptv / netbird /
+      # luci_netbird）本就跟踪分支尖端，无需改写。
       - name: 将标准 feeds 切换到最新分支
-        if: ${{ inputs.latest_packages }}
         run: |
           set -e
           for feed in packages luci routing telephony video; do
@@ -180,6 +216,27 @@ jobs:
 
       - name: 安装 feeds
         run: ./scripts/feeds install -a
+
+      # 记录本次编译进固件的关键包版本，产物里可直接核对"内置即最新"。
+      - name: 记录关键包版本
+        run: |
+          set -e
+          echo "=== 关键包版本（构建当时最新）==="
+          for f in \
+            feeds/rtl9617c_iptv/Makefile \
+            feeds/netbird/netbird/Makefile \
+            feeds/luci_netbird/luci-app-netbird/Makefile \
+            feeds/rtl9617c/luci-app-rtl9617c-qos-v2/Makefile \
+            feeds/packages/net/ddns-scripts/Makefile; do
+            if [ -f "$f" ]; then
+              printf '%-55s %s\n' "$f" "$(grep -m1 '^PKG_VERSION:=' "$f" | cut -d= -f2-)"
+            else
+              echo "警告：未找到 $f" >&2
+            fi
+          done
+          echo "iptv-v2 feed 来源：$(git -C feeds/rtl9617c_iptv remote get-url origin) @ $(git -C feeds/rtl9617c_iptv rev-parse --short HEAD)"
+          echo "netbird feed 来源：$(git -C feeds/netbird remote get-url origin) @ $(git -C feeds/netbird rev-parse --short HEAD)"
+          echo "luci_netbird feed 来源：$(git -C feeds/luci_netbird remote get-url origin) @ $(git -C feeds/luci_netbird rev-parse --short HEAD)"
 
       - name: 校验自定义 feed 子模块
         run: |
@@ -260,6 +317,7 @@ jobs:
           for p in luci-app-rtl9617c-iptv-v2 luci-i18n-rtl9617c-iptv-v2-zh-cn \
                    rtp2httpd msd_lite udpxy \
                    rtl9617c-iptv-msd rtl9617c-iptv-m2u-joiner \
+                   netbird luci-app-netbird luci-i18n-netbird-zh-cn \
                    luci-app-ddns ddns-scripts luci-i18n-ddns-zh-cn \
                    ddns-scripts-cloudflare ddns-scripts-aliyun \
                    ddns-scripts-dnspod ddns-scripts-dnspod-v3 ip-tiny \
