@@ -1,6 +1,6 @@
 name: 构建 PT1500-H01 / H10 双设备固件
 
-# 只做手动触发：一次构建 rtl9617c/generic 的 youhua_pt1500_h01_2p5g + youhua_pt1500_h10_2p5g 两个机型。
+# 只做手动触发：一次构建 taurus/generic 的 youhua_pt1500_h01_2p5g + youhua_pt1500_h10_2p5g 两个机型。
 # 两机共用 toolchain / 内核 / 驱动 / 插件，仅 DTB 与型号标识不同，一次编译同时产出两份固件。
 # 内置受控版本：luci-app-rtp2httpd / luci-app-ddns / honk + luci-app-honk /
 # luci-app-rtl9617c-qos-v2（含 kmod-rtl9617c-dpi 首包 DPI）。
@@ -28,7 +28,7 @@ concurrency:
 
 env:
   TZ: Asia/Shanghai
-  SRC_DIR: bin/targets/rtl9617c/generic
+  SRC_DIR: bin/targets/taurus/generic
   SEED_CONFIG: youhua_pt1500_h01_h10.config
   IPTV_V2_REPO: https://github.com/SturdyCat/luci-app-rtl9617c-iptv-v2.git
   IPTV_V2_BRANCH: build/gha
@@ -337,7 +337,22 @@ jobs:
           echo "=== BTF 依赖链 ==="
           grep -E '^CONFIG_KERNEL_DEBUG_INFO(_BTF|_REDUCED)?' .config || true
           echo "=== 已启用的设备 ==="
-          grep '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_.*=y' .config || true
+          grep '^CONFIG_TARGET_DEVICE_taurus_generic_DEVICE_.*=y' .config || true
+          # 上游把 target 改名为 taurus，且上游版 98-rtl9617c-apk-distfeeds
+          # 未屏蔽镜像站上不存在的 netbird / luci_netbird / rtl9617c_toys 等源；
+          # 用本仓库维护的脚本覆盖，并把 targets 路径同步为 taurus。
+          APK_FEEDS=target/linux/taurus/base-files/etc/uci-defaults/98-rtl9617c-apk-distfeeds
+          if [ -f "$APK_FEEDS" ]; then
+            sed 's|/targets/rtl9617c/|/targets/taurus/|g' \
+              target/linux/rtl9617c/base-files/etc/uci-defaults/98-rtl9617c-apk-distfeeds \
+              > "$APK_FEEDS"
+            chmod +x "$APK_FEEDS"
+            echo "已覆盖 $APK_FEEDS（屏蔽镜像站不存在的源）"
+          fi
+          # 上游把默认 apk 镜像改回 mirrors.vsean.net，其 302 跳转会让
+          # apk-tools 3.0.5 报 I/O error；固定使用最终镜像地址。
+          sed -i 's|https://mirrors.vsean.net/openwrt|https://mirrors.pku.edu.cn/immortalwrt|g' \
+            package/emortal/default-settings/files/99-default-settings-chinese
 
       - name: 校验构建配置
         run: |
@@ -347,14 +362,14 @@ jobs:
             exit 1
           }
 
-          count=$(grep -c '^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_.*=y' .config || true)
+          count=$(grep -c '^CONFIG_TARGET_DEVICE_taurus_generic_DEVICE_.*=y' .config || true)
           echo "启用设备数：$count"
           if [ "$count" -ne 2 ]; then
             echo "错误：应且仅应启用 youhua_pt1500_h01_2p5g 与 youhua_pt1500_h10_2p5g 两个设备" >&2
             exit 1
           fi
           for dev in youhua_pt1500_h01_2p5g youhua_pt1500_h10_2p5g; do
-            grep -q "^CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_${dev}=y" .config || {
+            grep -q "^CONFIG_TARGET_DEVICE_taurus_generic_DEVICE_${dev}=y" .config || {
               echo "错误：未选中 ${dev}" >&2
               exit 1
             }
@@ -511,7 +526,7 @@ jobs:
             {
               echo "### $MODEL 固件"
               echo ""
-              echo "源码：\`${{ steps.srcver.outputs.sha }}\` / rtl9617c-generic / youhua_pt1500_${DEV}_2p5g"
+              echo "源码：\`${{ steps.srcver.outputs.sha }}\` / taurus-generic / youhua_pt1500_${DEV}_2p5g"
               echo ""
               echo '```'
               ls -lh "$D/"
@@ -560,7 +575,7 @@ jobs:
           tag_name: ${{ steps.collect.outputs.release_tag }}
           name: PT1500-H01 / H10 ${{ steps.collect.outputs.release_title }}
           body: |
-            ImmortalWrt PT1500-H01 / H10 双设备构建（rtl9617c/generic）。
+            ImmortalWrt PT1500-H01 / H10 双设备构建（taurus/generic）。
             内置 rtp2httpd（IPTV 组播转 HTTP）、动态 DNS（ddns-scripts + LuCI）
             以及 honk（eBPF 透明代理，含 LuCI 面板与内嵌 doona 面板）。
 
