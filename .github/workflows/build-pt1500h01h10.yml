@@ -30,8 +30,6 @@ env:
   TZ: Asia/Shanghai
   SRC_DIR: bin/targets/taurus/generic
   SEED_CONFIG: youhua_pt1500_h01_h10.config
-  IPTV_V2_REPO: https://github.com/SturdyCat/luci-app-rtl9617c-iptv-v2.git
-  IPTV_V2_BRANCH: build/gha
   CCACHE_MAXSIZE: 2G
 
 jobs:
@@ -219,51 +217,13 @@ jobs:
           echo "=== feeds.conf.default ==="
           cat feeds.conf.default
 
-      # IPTV v2 的 SturdyCat 仓库 Makefile 位于仓库根目录，而 OpenWrt feeds
-      # 扫描只识别 feeds/<feed>/<pkg>/Makefile 结构。若直接声明成 src-git feed，
-      # 扫描出的索引为空，feeds install -a 会静默回退到 rtl9617c 聚合 feed 里
-      # submodule 指向的 crysister 旧版包（这正是新版频道 UI 丢失的原因）。
-      # 因此直接 clone 到 package/ 作为核心包，其优先级高于所有 feed。
-      - name: 拉取 SturdyCat IPTV v2 新版源码到 package/
-        run: |
-          set -e
-          rm -rf package/luci-app-rtl9617c-iptv-v2
-          git clone --depth 1 --branch "$IPTV_V2_BRANCH" "$IPTV_V2_REPO" package/luci-app-rtl9617c-iptv-v2
-          IPTV_V2_SHA=$(git -C package/luci-app-rtl9617c-iptv-v2 rev-parse HEAD)
-          echo "IPTV_V2_SHA=$IPTV_V2_SHA" >> "$GITHUB_ENV"
-          rm -rf package/luci-app-rtl9617c-iptv-v2/.git package/luci-app-rtl9617c-iptv-v2/.github
-          echo "IPTV v2 源码：$IPTV_V2_REPO @ $IPTV_V2_BRANCH ($IPTV_V2_SHA)"
-          test -f package/luci-app-rtl9617c-iptv-v2/Makefile
-
       # feeds update 会执行 git submodule update --init --recursive，
       # rtl9617c / rtl9617c_toys 两个自定义 feed 的内容都在子模块里。
       - name: 更新 feeds（含自定义 feed 子模块）
         run: ./scripts/feeds update -a
 
-      # rtl9617c 聚合 feed 的子模块里仍是 crysister 旧版 IPTV v2。
-      # feeds install 在首次构建（tmp/info 尚未扫描核心包）时可能仍把旧包软链到
-      # package/feeds/<feed>/，与 package/ 下的新版源码重名；清理掉旧软链，
-      # 只保留核心包，确保固件编入 SturdyCat 新版前端。
       - name: 安装 feeds
-        run: |
-          set -e
-          ./scripts/feeds install -a
-          find package/feeds -mindepth 2 -maxdepth 2 -name 'luci-app-rtl9617c-iptv-v2' -print -exec rm -rf {} +
-
-      - name: 校验 IPTV v2 使用新版源码而非旧 feed
-        run: |
-          set -e
-          test -f package/luci-app-rtl9617c-iptv-v2/Makefile
-          if [ -e package/feeds/rtl9617c/luci-app-rtl9617c-iptv-v2 ] || [ -L package/feeds/rtl9617c/luci-app-rtl9617c-iptv-v2 ]; then
-            echo "错误：feeds/rtl9617c 旧版 IPTV v2 被安装，会与 package/ 新版冲突" >&2
-            exit 1
-          fi
-          # renderEpgCell / renderLogoCell 为新版频道 UI 的 EPG/Logo 列标记，旧版不存在
-          grep -q 'renderEpgCell' package/luci-app-rtl9617c-iptv-v2/htdocs/luci-static/resources/view/rtl9617c-iptv-v2/proxy.js || {
-            echo "错误：IPTV v2 前端缺少新版 EPG/Logo 列，可能误用了旧包" >&2
-            exit 1
-          }
-          echo "IPTV v2 新版前端确认：$(sha256sum package/luci-app-rtl9617c-iptv-v2/htdocs/luci-static/resources/view/rtl9617c-iptv-v2/proxy.js)"
+        run: ./scripts/feeds install -a
 
       # 记录本次编译进固件的关键包版本，产物里可直接核对"内置即最新"。
       - name: 记录关键包版本
@@ -271,7 +231,7 @@ jobs:
           set -e
           echo "=== 关键包版本（构建当时最新）==="
           for f in \
-            package/luci-app-rtl9617c-iptv-v2/Makefile \
+            feeds/rtl9617c/luci-app-rtl9617c-iptv-v2/Makefile \
             feeds/netbird/netbird/Makefile \
             feeds/luci_netbird/luci-app-netbird/Makefile \
             feeds/rtl9617c/luci-app-rtl9617c-qos-v2/Makefile \
@@ -282,7 +242,6 @@ jobs:
               echo "警告：未找到 $f" >&2
             fi
           done
-          echo "iptv-v2 源码：$IPTV_V2_REPO @ $IPTV_V2_BRANCH ($IPTV_V2_SHA) -> package/luci-app-rtl9617c-iptv-v2"
           echo "netbird feed 来源：$(git -C feeds/netbird remote get-url origin) @ $(git -C feeds/netbird rev-parse --short HEAD)"
           echo "luci_netbird feed 来源：$(git -C feeds/luci_netbird remote get-url origin) @ $(git -C feeds/luci_netbird rev-parse --short HEAD)"
 
@@ -338,17 +297,37 @@ jobs:
           grep -E '^CONFIG_KERNEL_DEBUG_INFO(_BTF|_REDUCED)?' .config || true
           echo "=== 已启用的设备 ==="
           grep '^CONFIG_TARGET_DEVICE_taurus_generic_DEVICE_.*=y' .config || true
-          # 上游把 target 改名为 taurus，且上游版 98-rtl9617c-apk-distfeeds
-          # 未屏蔽镜像站上不存在的 netbird / luci_netbird / rtl9617c_toys 等源；
-          # 用本仓库维护的脚本覆盖，并把 targets 路径同步为 taurus。
+          # 上游版 98-rtl9617c-apk-distfeeds 未屏蔽镜像站上不存在的
+          # netbird / luci_netbird / rtl9617c_toys 等源，直接覆盖为完整脚本。
           APK_FEEDS=target/linux/taurus/base-files/etc/uci-defaults/98-rtl9617c-apk-distfeeds
-          if [ -f "$APK_FEEDS" ]; then
-            sed 's|/targets/rtl9617c/|/targets/taurus/|g' \
-              target/linux/rtl9617c/base-files/etc/uci-defaults/98-rtl9617c-apk-distfeeds \
-              > "$APK_FEEDS"
-            chmod +x "$APK_FEEDS"
-            echo "已覆盖 $APK_FEEDS（屏蔽镜像站不存在的源）"
+          cat > "$APK_FEEDS" <<'EOF'
+          #!/bin/sh
+
+          distfeeds="/etc/apk/repositories.d/distfeeds.list"
+
+          # 注释掉镜像站上不存在的自定义 feed，避免 apk update 报 404 / wget exited with error 8。
+          # netbird 与 luci_netbird 为构建期本地 feed，已直接编入固件，无需在线源。
+          if [ -f "$distfeeds" ]; then
+            sed -i \
+              -e 's|^\(http://.*/targets/taurus/.*packages\.adb\)$|# \1|' \
+              -e 's|^\(https://.*/targets/taurus/.*packages\.adb\)$|# \1|' \
+              -e 's|^\(http://.*/packages/[^/]*/rtl9617c/packages\.adb\)$|# \1|' \
+              -e 's|^\(https://.*/packages/[^/]*/rtl9617c/packages\.adb\)$|# \1|' \
+              -e 's|^\(http://.*/packages/[^/]*/rtl9617c_toys/packages\.adb\)$|# \1|' \
+              -e 's|^\(https://.*/packages/[^/]*/rtl9617c_toys/packages\.adb\)$|# \1|' \
+              -e 's|^\(http://.*/packages/[^/]*/video/packages\.adb\)$|# \1|' \
+              -e 's|^\(https://.*/packages/[^/]*/video/packages\.adb\)$|# \1|' \
+              -e 's|^\(http://.*/packages/[^/]*/netbird/packages\.adb\)$|# \1|' \
+              -e 's|^\(https://.*/packages/[^/]*/netbird/packages\.adb\)$|# \1|' \
+              -e 's|^\(http://.*/packages/[^/]*/luci_netbird/packages\.adb\)$|# \1|' \
+              -e 's|^\(https://.*/packages/[^/]*/luci_netbird/packages\.adb\)$|# \1|' \
+              "$distfeeds"
           fi
+
+          exit 0
+          EOF
+          chmod +x "$APK_FEEDS"
+          echo "已覆盖 $APK_FEEDS（屏蔽镜像站不存在的源）"
           # 上游把默认 apk 镜像改回 mirrors.vsean.net，其 302 跳转会让
           # apk-tools 3.0.5 报 I/O error；固定使用最终镜像地址。
           sed -i 's|https://mirrors.vsean.net/openwrt|https://mirrors.pku.edu.cn/immortalwrt|g' \
