@@ -53,8 +53,8 @@ define Package/honk
   TITLE:=eBPF transparent proxy engine (prebuilt honk-core with embedded UI)
   URL:=https://github.com/daeuniverse/honk
   LICENSE:=GPL-3.0-only
-  # The aarch64 musl release binary is only valid on the RTL9617C target.
-  DEPENDS:=@TARGET_rtl9617c \
+  # The aarch64 musl release binary is only valid on the Taurus (RTL9617C) target.
+  DEPENDS:=@TARGET_taurus \
 	+kmod-veth +kmod-sched-core +kmod-sched-bpf \
 	+kmod-nft-core +kmod-nft-queue +kmod-nfnetlink-queue +kmod-nf-conntrack \
 	+jsonfilter +v2ray-geoip +v2ray-geosite
